@@ -56,6 +56,7 @@ AUTO_REFRESH_RETRY = 30 * 60
 EXPIRY_CHECK = 30
 AUTO_REFRESH_DAILY_CAP = 6
 AUTO_REFRESH_KEY = 'claude_auto_refresh'
+STATUS_PAGES = {'claude': 'https://status.claude.com/', 'codex': 'https://status.openai.com/'}
 
 AUTO_REFRESH = 60
 GIT_REFRESH = 10 * 60
@@ -63,6 +64,7 @@ CLOCK_REFRESH = 15
 
 BRAND_ICONS = ('claude', 'codex-dark', 'codex-light')
 BRAND_SIZE = 14
+STATUS_GAP = 8
 ACCOUNT_ICON = 9
 
 TINY = 7
@@ -1133,7 +1135,14 @@ class UsageBox(ScrollArea):
             left += BRAND_SIZE + 7
         base = p.baseline(BODY, y, LINE[BODY], True)
         left += p.text_on(AGENT_NAMES.get(provider, provider), left, base, BODY, bold=True) + 7
-        left += p.text_on(plan.get('name', ''), left, base, NOTE, 'dim', limit=x + width - left)
+        url = STATUS_PAGES.get(provider)
+        chip = get_chip_width('Status') + STATUS_GAP if url else 0
+        left += p.text_on(plan.get('name', ''), left, base, NOTE, 'dim',
+                          limit=x + width - left - chip)
+        if url:
+            p.chip(left + STATUS_GAP, y + (LINE[BODY] - CHIP_HEIGHT) // 2, 'Status',
+                   'status:' + provider, lambda: wx.LaunchDefaultBrowser(url))
+            left += chip
         if plan.get('account'):
             right = x + width
             shown = p.text_on(plan['account'], right, base, NOTE, 'dim', align='right',
