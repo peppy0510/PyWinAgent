@@ -78,7 +78,7 @@ class SettingsBox(ScrollArea):
             self.shortcut.set_captions('Remove')
             self.update_shortcut()
         self.theme_choice = ChoiceCard(board, theme, 'Theme', 'Auto follows Windows',
-                                       THEMES, on_change)
+                                       THEMES, on_change, wraps=False)
 
         self.agents = {key: toggle(label, description) for key, label, description in AGENTS}
 
@@ -88,7 +88,7 @@ class SettingsBox(ScrollArea):
         self.widget = toggle('Floating usage widget', 'Small always-on-top quota pace window')
 
         self.currency = ChoiceCard(board, theme, 'Currency', 'Money on the usage page',
-                                   CURRENCIES, on_change)
+                                   CURRENCIES, on_change, wraps=False)
         self.krw = SliderCard(board, theme, 'KRW per USD', 'Exchange rate for KRW',
                               (900, 2000, 10, 0), on_change, default=1380)
         self.jpy = SliderCard(board, theme, 'JPY per USD', 'Exchange rate for JPY',

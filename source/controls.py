@@ -31,16 +31,20 @@ from utilities import ROUND_SIZE
 from utilities import Canvas
 from utilities import apply_clip_siblings
 from utilities import draw_chevron
-from utilities import fill_rounded
 from utilities import draw_frame
 from utilities import draw_text_in
 from utilities import fill_rect
+from utilities import fill_rounded
 from utilities import get_font
 from utilities import get_ink
 from utilities import get_ink_span
 from utilities import get_text_top
 from utilities import get_text_width
 from utilities import shade
+
+
+COPIED = 'Copied'
+COPIED_MS = 1500
 
 
 class Pressable(Canvas):
@@ -289,6 +293,10 @@ class RoundButton(Pressable):
         gc.FillPath(path)
 
 
+def get_pen(gc, colour, width=1):
+    return gc.CreatePen(wx.GraphicsPenInfo(wx.Colour(colour)).Width(width))
+
+
 def get_button_width(text):
     return get_text_width(get_font(BUTTON_FONT), text) + BUTTON_PAD * 2
 
@@ -341,39 +349,60 @@ class PanelHeader(Pressable):
     SPACE = 6
     RIGHT = 8
     SUB_GAP = 8
+    SUMMARY_GAP = 12
+
+    # summary(gc, width, height) draws a folded panel's contents in place of the subtitle and
+    # returns the left edge it took, or None when it drew nothing
+    summary = None
+    # where the title and subtitle sit when either is cut short, else None
+    clipped = None
 
     def __init__(self, parent, theme, title, subtitle, on_toggle):
         super().__init__(parent, theme, on_toggle)
         self.title = title.upper()
         self.subtitle = subtitle
         self.folded = False
+        self.edge = None
         self.update_height()
 
     def set_folded(self, folded):
         self.folded = folded
         self.update_height()
         self.Refresh()
+        self.update_tip()
 
-    # the themed readout: the native tooltip stays light in the dark theme
+    # the native tooltip ignores the theme, so Fold and Unfold use the hover tip; a title or
+    # subtitle cut short shows in full instead
+    def update_tip(self, point=None):
+        point = point or wx.GetMousePosition()
+        position = self.ScreenToClient(point)
+        if self.holding:
+            hide_hover_tip(self)
+        elif self.clipped and self.clipped.Contains(position):
+            lines = [(self.title, 'text')]
+            if self.subtitle:
+                lines.append((self.subtitle, 'dim'))
+            show_hover_tip(self, self.theme, lines, point)
+        elif self.get_tip(position):
+            show_hover_tip(self, self.theme, [(self.get_tip(position), 'text')], point)
+        else:
+            hide_hover_tip(self)
+
+    # a header with more to press than its fold names only the fold
     def get_tip(self, position):
         return ('Unfold' if self.folded else 'Fold') if self.hits(position) else None
 
     def on_track(self, event):
-        tip = None if self.holding else self.get_tip(event.GetPosition())
-        if tip:
-            show_hover_tip(self, self.theme, [(tip, 'text')],
-                           self.ClientToScreen(event.GetPosition()))
-        else:
-            hide_hover_tip(self)
         super().on_track(event)
+        self.update_tip(self.ClientToScreen(event.GetPosition()))
 
     def on_down(self, event):
         hide_hover_tip(self)
         super().on_down(event)
 
     def on_leave(self, event):
-        hide_hover_tip(self)
         super().on_leave(event)
+        hide_hover_tip(self)
 
     def set_subtitle(self, subtitle):
         if subtitle != self.subtitle:
@@ -390,7 +419,8 @@ class PanelHeader(Pressable):
         width = self.GetClientSize()[0]
         right = self.get_title_left() + get_text_width(get_font(self.TITLE_SIZE, True),
                                                        self.title) + self.RIGHT
-        return wx.Rect(BAND_INSET, BAND_INSET, max(0, min(right, width - BAND_INSET) - BAND_INSET),
+        limit = width - BAND_INSET if self.edge is None else self.edge
+        return wx.Rect(BAND_INSET, BAND_INSET, max(0, min(right, limit) - BAND_INSET),
                        BUTTON_HEIGHT)
 
     def draw(self, gc, width, height):
@@ -401,6 +431,9 @@ class PanelHeader(Pressable):
             fill_rect(gc, theme['rim'], 0, HEADER_BAND, width, 1)
         fill_rect(gc, theme['accent'], 0, 6, 2, HEADER_BAND - 12, 1)
 
+        summing = self.folded and self.summary is not None
+        edge = self.summary(gc, width, HEADER_BAND) if summing else None
+        self.edge = None if edge is None else edge - self.SUMMARY_GAP
         hit = self.get_hit()
         if self.pressed:
             fill_rect(gc, theme['control_down'], hit.x, hit.y, hit.width, hit.height, PANEL_RADIUS)
@@ -413,20 +446,27 @@ class PanelHeader(Pressable):
 
         font = get_font(self.TITLE_SIZE, True)
         left = self.get_title_left()
-        limit = max(0, width - left - PANEL_PAD)
+        right = width - PANEL_PAD if self.edge is None else self.edge
         gc.SetFont(font, wx.Colour(theme['text']))
-        title = self.fit_text(gc, self.title, limit)
+        title = self.fit_text(gc, self.title, max(0, right - left))
         title_top = get_text_top(font, 0, HEADER_BAND)
         gc.DrawText(title, left, title_top)
-        if self.subtitle:
+        cut, text_right = title != self.title, left + gc.GetTextExtent(title)[0]
+        # the subtitle explains the rows, so a summing header shows it only while they show
+        if self.subtitle and not summing:
             sub_font = get_font(8)
             sub_left = hit.x + hit.width + self.SUB_GAP
             room = width - sub_left - PANEL_PAD
             if room > 12:
                 gc.SetFont(sub_font, wx.Colour(theme['dim']))
                 baseline = title_top + get_ink(font)[1]
-                gc.DrawText(self.fit_text(gc, self.subtitle, room), sub_left,
-                            baseline - get_ink(sub_font)[1])
+                subtitle = self.fit_text(gc, self.subtitle, room)
+                gc.DrawText(subtitle, sub_left, baseline - get_ink(sub_font)[1])
+                cut = cut or subtitle != self.subtitle
+                text_right = sub_left + gc.GetTextExtent(subtitle)[0]
+            else:
+                cut = True
+        self.clipped = wx.Rect(left, 0, int(text_right - left) + 1, HEADER_BAND) if cut else None
 
 
 class Panel:
@@ -485,13 +525,97 @@ class CardBase(Pressable):
     LINE_GAP = 6
     first = True
     last = True
+    # where the label and description sit when either is cut short, else None
+    clipped = None
+    # 'value' and 'description' copy their text when clicked
+    copyable = ()
+    copied = None
+    # with copyable text beside it, the button lights only under the pointer
+    over_control = False
 
     def __init__(self, parent, theme, label, description, on_change=None):
-        super().__init__(parent, theme, self.activate)
+        super().__init__(parent, theme, self.on_press)
         self.label = label
         self.description = description
         self.on_change = on_change
+        self.copy_rects = {}
         self.SetMinSize(wx.Size(-1, CARD_HEIGHT))
+
+    def hits(self, position):
+        return super().hits(position) or self.get_copy_key(position) is not None
+
+    def get_copy_key(self, position):
+        for key, rect in self.copy_rects.items():
+            if key in self.copyable and rect.Contains(position):
+                return key
+        return None
+
+    def get_copy_text(self, key):
+        return self.description if key == 'description' else None
+
+    def on_press(self):
+        key = self.get_copy_key(self.up_position)
+        if key is None:
+            self.activate()
+            return
+        text = self.get_copy_text(key)
+        if text and text != '—' and wx.TheClipboard.Open():
+            wx.TheClipboard.SetData(wx.TextDataObject(text))
+            # the text stays on the clipboard after the app quits
+            wx.TheClipboard.Flush()
+            wx.TheClipboard.Close()
+            self.copied = key
+            wx.CallLater(COPIED_MS, self.clear_copied, key)
+            self.Refresh()
+
+    def clear_copied(self, key):
+        if self and self.copied == key:
+            self.copied = None
+            self.Refresh()
+
+    def get_shown(self, key, text):
+        return COPIED if self.copied == key else text
+
+    # Copied looks the same wherever it shows: the description's small dim type
+    def draw_copied(self, gc, right, height):
+        font = get_font(8)
+        gc.SetFont(font, wx.Colour(self.theme['dim']))
+        width = get_text_width(font, COPIED)
+        gc.DrawText(COPIED, right - width, get_text_top(font, 0, height))
+        return width
+
+    def on_track(self, event):
+        if self.copyable:
+            over = self.is_over_control(event.GetPosition())
+            if over != self.over_control:
+                self.over_control = over
+                self.Refresh()
+        super().on_track(event)
+        self.update_label_tip(self.ClientToScreen(event.GetPosition()))
+
+    def is_over_control(self, position):
+        rect = self.get_hit()
+        return rect is not None and rect.Contains(position)
+
+    def on_leave(self, event):
+        super().on_leave(event)
+        hide_hover_tip(self)
+
+    # the full label for a pointer resting on a cut-short one; subclasses with their own
+    # readouts call this where they would hide the tip
+    def update_label_tip(self, point=None):
+        if point is None:
+            point = wx.GetMousePosition()
+            if wx.FindWindowAtPoint(point) is not self:
+                hide_hover_tip(self)
+                return
+        if not self.clipped or not self.clipped.Contains(self.ScreenToClient(point)):
+            hide_hover_tip(self)
+            return
+        lines = [(self.label, 'text')]
+        if self.description:
+            lines.append((self.description, 'dim'))
+        show_hover_tip(self, self.theme, lines, point)
 
     def activate(self):
         pass
@@ -515,8 +639,14 @@ class CardBase(Pressable):
     def draw(self, gc, width, height):
         theme = self.theme
         draw_row_face(gc, theme, width, height, self.first, self.last)
+        self.copy_rects = {}
         label_right = self.draw_control(gc, width, height) - self.LABEL_GAP
-        self.draw_label(gc, height, max(0, label_right - self.PADDING))
+        self.draw_label(gc, self.get_label_band(width, height),
+                        max(0, label_right - self.PADDING))
+
+    # the height the label and description centre in; a card with rows below narrows it
+    def get_label_band(self, width, height):
+        return height
 
     def draw_label(self, gc, height, limit):
         theme = self.theme
@@ -530,13 +660,25 @@ class CardBase(Pressable):
             block = title_height
         top = (height - block) // 2
         gc.SetFont(title_font, wx.Colour(theme['text']))
-        gc.DrawText(self.fit_text(gc, self.label, limit), self.PADDING, top - title_ink[0])
+        label = self.fit_text(gc, self.label, limit)
+        gc.DrawText(label, self.PADDING, top - title_ink[0])
+        cut = label != self.label
         if self.description:
             gc.SetFont(note_font, wx.Colour(theme['dim']))
-            gc.DrawText(self.fit_text(gc, self.description, limit), self.PADDING,
-                        top + title_height + self.LINE_GAP - note_ink[0])
+            description = self.fit_text(gc, self.description, limit)
+            note_top = top + title_height + self.LINE_GAP
+            gc.DrawText(self.get_shown('description', description), self.PADDING,
+                        note_top - note_ink[0])
+            cut = cut or description != self.description
+            self.copy_rects['description'] = wx.Rect(
+                self.PADDING, note_top - 3, int(gc.GetTextExtent(description)[0]) + 1,
+                note_height + 6)
+        self.clipped = wx.Rect(self.PADDING, top - 4, int(limit), block + 8) if cut else None
 
     def get_state(self):
+        if self.copyable and not self.is_over_control(
+                self.ScreenToClient(wx.GetMousePosition())):
+            return 'plain'
         if self.pressed:
             return 'down'
         return 'hover' if self.hovered else 'plain'
@@ -662,12 +804,86 @@ class ChoiceCard(CardBase):
 
     marked = -1
     down_index = -1
+    # below this much room for the label, the buttons wrap into a grid at the right,
+    # beside the label, or keep to one row and shrink to their captions
+    LABEL_ROOM = 140
 
-    def __init__(self, parent, theme, label, description, options, on_change=None):
+    def __init__(self, parent, theme, label, description, options, on_change=None,
+                 tips=None, wraps=True):
         super().__init__(parent, theme, label, description, on_change)
         self.options = options
         self.value = options[0][0]
-        self.segment = max(get_button_width(name) for _, name in options)
+        # tips: {value: [(text, ink)]}, or a function of the value when the text can change
+        # while the app runs
+        self.tips = tips or {}
+        self.wraps = wraps
+        self.widths = [get_button_width(name) for _, name in options]
+        self.segment = max(self.widths)
+        self.Bind(wx.EVT_SIZE, self.on_size)
+
+    def set_options(self, options, value):
+        self.options = options
+        self.widths = [get_button_width(name) for _, name in options]
+        self.segment = max(self.widths)
+        self.value = value if value in [option[0] for option in options] else options[0][0]
+        self.marked = -1
+        self.SetMinSize(wx.Size(-1, self.get_needed_height(self.GetClientSize()[0])))
+        self.relayout()
+        self.Refresh()
+
+    def update_label_tip(self, point=None):
+        if 0 <= self.marked < len(self.options):
+            value = self.options[self.marked][0]
+            lines = self.tips(value) if callable(self.tips) else self.tips.get(value)
+            if lines:
+                show_hover_tip(self, self.theme, lines, point)
+                return
+        super().update_label_tip(point)
+
+    def get_columns(self, width):
+        # None while the buttons keep to one row beside the label
+        count = len(self.options)
+        room = width - self.PADDING * 2 - self.LABEL_ROOM - self.LABEL_GAP
+        if not self.wraps or self.segment * count + BUTTON_GAP * (count - 1) <= room:
+            return None
+        widest = max(1, min(count, (room + BUTTON_GAP) // (self.segment + BUTTON_GAP)))
+        # rows of even length: four buttons in three columns become two and two
+        rows = -(-count // widest)
+        return -(-count // rows)
+
+    def get_widths(self, width):
+        # of the one row: even, until a row that may not wrap runs short of room
+        count = len(self.options)
+        room = width - self.PADDING * 2 - self.LABEL_ROOM - self.LABEL_GAP
+        if self.wraps or self.segment * count + BUTTON_GAP * (count - 1) <= room:
+            return [self.segment] * count
+        return self.widths
+
+    def get_rows(self, width):
+        columns = self.get_columns(width)
+        return 1 if columns is None else -(-len(self.options) // columns)
+
+    def get_needed_height(self, width):
+        rows = self.get_rows(width)
+        # the card keeps its own margin above and below the stacked rows
+        return max(CARD_HEIGHT, rows * BUTTON_HEIGHT + (rows - 1) * BUTTON_GAP
+                   + CARD_HEIGHT - BUTTON_HEIGHT)
+
+    def on_size(self, event):
+        event.Skip()
+        needed = self.get_needed_height(event.GetSize()[0])
+        if needed != self.GetMinSize()[1]:
+            self.SetMinSize(wx.Size(-1, needed))
+            wx.CallAfter(self.relayout)
+
+    def relayout(self):
+        if not self:
+            return
+        parent = self.GetParent()
+        while parent and not isinstance(parent, ScrollArea):
+            parent = parent.GetParent()
+        if parent:
+            parent.relayout_panels()
 
     def GetValue(self):
         return self.value
@@ -679,9 +895,21 @@ class ChoiceCard(CardBase):
 
     def get_cell(self, index, width, height):
         count = len(self.options)
-        left = width - self.PADDING - self.segment * count - BUTTON_GAP * (count - 1)
-        return wx.Rect(left + (self.segment + BUTTON_GAP) * index, (height - BUTTON_HEIGHT) // 2,
-                       self.segment, BUTTON_HEIGHT)
+        columns = self.get_columns(width)
+        if columns is not None:
+            # a grid beside the label, each row at the right edge like the row it wraps from
+            row, column = divmod(index, columns)
+            in_row = min(columns, count - row * columns)
+            rows = self.get_rows(width)
+            top = (height - rows * BUTTON_HEIGHT - (rows - 1) * BUTTON_GAP) // 2
+            left = width - self.PADDING - self.segment * in_row - BUTTON_GAP * (in_row - 1)
+            return wx.Rect(left + (self.segment + BUTTON_GAP) * column,
+                           top + (BUTTON_HEIGHT + BUTTON_GAP) * row,
+                           self.segment, BUTTON_HEIGHT)
+        widths = self.get_widths(width)
+        left = width - self.PADDING - sum(widths) - BUTTON_GAP * (count - 1)
+        return wx.Rect(left + sum(widths[:index]) + BUTTON_GAP * index,
+                       (height - BUTTON_HEIGHT) // 2, widths[index], BUTTON_HEIGHT)
 
     def get_index(self, position):
         width, height = self.GetClientSize()
@@ -728,6 +956,10 @@ class ChoiceCard(CardBase):
             else:
                 state = 'plain'
             draw_button(gc, self.theme, self.get_cell(index, width, height), name, state)
+        columns = self.get_columns(width)
+        if columns is not None:
+            # the label ends where the widest row begins
+            return width - self.PADDING - self.segment * columns - BUTTON_GAP * (columns - 1)
         return self.get_cell(0, width, height).x
 
 

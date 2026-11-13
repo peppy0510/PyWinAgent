@@ -7,6 +7,7 @@ email: peppy0510@hotmail.com
 '''
 
 
+import appinfo
 import ctypes
 import json
 import math
@@ -17,11 +18,11 @@ import wx
 from ctypes import wintypes
 
 
-APP_NAME = 'PyWinAgent'
-APP_VERSION = '0.1.0'
-APP_AUTHOR = 'Taehong Kim'
-APP_EMAIL = 'peppy0510@hotmail.com'
-APP_HOME = 'https://github.com/peppy0510/PyWinAgent'
+APP_NAME = appinfo.APP_NAME
+APP_VERSION = appinfo.APP_VERSION
+APP_AUTHOR = appinfo.APP_AUTHOR
+APP_EMAIL = appinfo.APP_EMAIL
+APP_HOME = appinfo.APP_HOME
 
 CONTROL_HEIGHT = 28
 ROUND_SIZE = 46
@@ -384,6 +385,16 @@ def get_font(size, bold=False):
 
 INKS = {}
 WIDTHS = {}
+FONT_KEYS = {}
+
+
+def get_font_key(font):
+    # GetNativeFontInfoDesc builds a long string on every call; the font is kept so its id
+    # cannot be handed to another font
+    key = FONT_KEYS.get(id(font))
+    if key is None:
+        key = FONT_KEYS[id(font)] = (font, font.GetNativeFontInfoDesc())
+    return key[1]
 
 
 def get_luma(image, x, y):
@@ -392,7 +403,7 @@ def get_luma(image, x, y):
 
 
 def get_ink(font):
-    key = font.GetNativeFontInfoDesc()
+    key = get_font_key(font)
     if key not in INKS:
         bitmap = wx.Bitmap(80, 80, 24)
         dc = wx.MemoryDC(bitmap)
@@ -410,7 +421,7 @@ def get_ink(font):
 
 
 def get_text_width(font, text):
-    key = (font.GetNativeFontInfoDesc(), text)
+    key = (get_font_key(font), text)
     if key not in WIDTHS:
         dc = wx.MemoryDC(wx.Bitmap(1, 1))
         gc = wx.GraphicsContext.Create(dc)
@@ -426,7 +437,7 @@ SPANS = {}
 
 def get_ink_span(font, text, colour='#ffffff', back='#000000'):
     # GDI+ extents pad the right side (2-3 px measured), so centre on the ink
-    key = (font.GetNativeFontInfoDesc(), text, colour, back)
+    key = (get_font_key(font), text, colour, back)
     if key not in SPANS:
         width = get_text_width(font, text) + 40
         fore, ground = wx.Colour(colour), wx.Colour(back)
@@ -448,9 +459,15 @@ def get_ink_span(font, text, colour='#ffffff', back='#000000'):
     return SPANS[key]
 
 
+# round() sends .5 to the even side, so a centred text moved 0 then 2 px as the window
+# grew a pixel at a time and wobbled inside its button
+def round_half_up(value):
+    return int(math.floor(value + 0.5))
+
+
 def get_text_top(font, top, height):
     ink_top, ink_bottom = get_ink(font)
-    return int(round(top + (height - (ink_bottom - ink_top + 1)) / 2.0 - ink_top))
+    return round_half_up(top + (height - (ink_bottom - ink_top + 1)) / 2.0 - ink_top)
 
 
 def draw_text_in(gc, text, rect, font, colour, align='center', back=None):
@@ -461,7 +478,7 @@ def draw_text_in(gc, text, rect, font, colour, align='center', back=None):
     else:
         ink_left, ink_right = get_ink_span(font, text, colour, back)
     if align == 'center':
-        x = int(round(rect.x + (rect.width - (ink_right - ink_left + 1)) / 2.0 - ink_left))
+        x = round_half_up(rect.x + (rect.width - (ink_right - ink_left + 1)) / 2.0 - ink_left)
     elif align == 'right':
         x = rect.x + rect.width - 1 - ink_right
     else:

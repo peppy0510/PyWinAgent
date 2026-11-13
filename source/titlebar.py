@@ -37,10 +37,12 @@ class TitleBar(Canvas):
 
     HEIGHT = TITLEBAR_HEIGHT
 
-    def __init__(self, parent, theme, on_menu, on_maximize):
+    # hand: a pointing hand over the buttons
+    def __init__(self, parent, theme, on_menu, on_maximize, hand=False):
         super().__init__(parent, theme)
         self.on_menu = on_menu
         self.on_maximize = on_maximize
+        self.hand = hand
         self.icon = self.load_icon()
         self.cap_height = None
         self.visible = True
@@ -152,6 +154,8 @@ class TitleBar(Canvas):
         name = self.hit_test(event.GetPosition())
         if name != self.hovered:
             self.hovered = name
+            if self.hand:
+                self.SetCursor(wx.Cursor(wx.CURSOR_HAND if name is not None else wx.CURSOR_ARROW))
             self.Refresh()
 
     def on_leave(self, event):

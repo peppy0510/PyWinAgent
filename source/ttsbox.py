@@ -141,7 +141,7 @@ class TtsBox(ScrollArea):
             languages.append((current, current.upper()))
         self.cards['lang'] = ChoiceCard(board, theme, 'Language',
                                         'Korean text still reads English words in English',
-                                        languages, self.on_change)
+                                        languages, self.on_change, wraps=False)
         for key, (label, description) in SLIDERS.items():
             value = self.values.get(key, ttsconfig.DEFAULTS[key])
             self.cards[key] = SliderCard(board, theme, label, description,

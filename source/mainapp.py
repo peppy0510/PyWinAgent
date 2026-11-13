@@ -245,6 +245,7 @@ class MainFrame(wx.Frame):
             self.theme_name = theme_name
             self.apply_theme()
         theme = THEMES[self.theme_name]
+        self.updater.enabled = values['update_check']
 
         self.usagebox.set_options(agents=values['agents'], currency=values['currency'],
                                   rate=self.settingsbox.get_rate(),
@@ -441,7 +442,7 @@ class MainFrame(wx.Frame):
                    self.GetScreenRect().Contains(wx.GetMousePosition()))
         self.titlebar.set_visible(visible)
         self.titlebar.set_menu_open(self.sidemenu.is_open())
-        self.updater.tick(self.settingsbox.check_updates.GetValue())
+        self.updater.tick()
         paint_now(self)
         if self.widget is not None:
             paint_now(self.widget)
