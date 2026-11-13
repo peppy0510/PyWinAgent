@@ -27,6 +27,8 @@ import winsound
 import psutil
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+# OpenBLAS commits a buffer per core as numpy loads (740 MB on 16 threads)
+os.environ.setdefault('OPENBLAS_NUM_THREADS', '1')
 
 import numnorm  # noqa: E402
 import ttsconfig  # noqa: E402
