@@ -39,7 +39,7 @@ from utilities import save_settings
 
 TICK_INTERVAL = 150
 DEFAULT_SIZE = (480, 720)
-MIN_SIZE = (360, 480)
+MIN_SIZE = (340, 480)
 
 MENU_ITEMS = (('Usage', 'chart'), ('TTS', 'sound'), None, ('Settings', 'settings'))
 
