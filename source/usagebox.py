@@ -73,8 +73,7 @@ NOTE = 8
 BODY = 9
 MAIN = 10
 VALUE = 11
-HUGE = 16.5
-LINE = {TINY: 12, SMALL: 13, NOTE: 15, BODY: 16, MAIN: 17, VALUE: 20, HUGE: 24}
+LINE = {TINY: 12, SMALL: 13, NOTE: 15, BODY: 16, MAIN: 17, VALUE: 20}
 
 PAD = PANEL_PAD
 CHART_MAX = 368
@@ -1249,11 +1248,11 @@ class UsageBox(ScrollArea):
             y = self.draw_cap(p, limit, x, y, width)
         if limit.get('reached') and limit.get('until'):
             y += 8
-            base = p.baseline(HUGE, y, LINE[HUGE], True)
-            left = x + p.text_on(countdown(limit['until']), x, base, HUGE, tint, True) + 8
+            base = p.baseline(VALUE, y, LINE[VALUE], True)
+            left = x + p.text_on(countdown(limit['until']), x, base, VALUE, tint, True) + 8
             p.text_on('until this limit lifts · ' + clock(limit['until']), left, base, NOTE, 'dim',
                       limit=x + width - left)
-            y += LINE[HUGE]
+            y += LINE[VALUE]
         p.fade = 0.0
         return y
 
