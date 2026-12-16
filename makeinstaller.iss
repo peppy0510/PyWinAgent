@@ -2,19 +2,19 @@
 
 [Setup]
 AppName="PyWinAgent"
-AppVerName="PyWinAgent 0.2.0"
+AppVerName="PyWinAgent 0.2.1"
 DefaultDirName="{autopf}\PyWinAgent"
 DefaultGroupName="PyWinAgent"
-AppVersion="0.2.0"
+AppVersion="0.2.1"
 AppCopyright="Taehong Kim"
 AppPublisher="Taehong Kim"
 UninstallDisplayIcon="{app}\PyWinAgent.exe"
 Compression=lzma2/max
 SolidCompression=yes
 OutputDir=".dist"
-OutputBaseFilename="PyWinAgent-0.2.0-Setup"
-; VersionInfoVersion="0.2.0"
-VersionInfoProductVersion="0.2.0"
+OutputBaseFilename="PyWinAgent-0.2.1-Setup"
+; VersionInfoVersion="0.2.1"
+VersionInfoProductVersion="0.2.1"
 VersionInfoCompany="Taehong Kim"
 VersionInfoCopyright="Taehong Kim"
 ArchitecturesInstallIn64BitMode="x64compatible"
