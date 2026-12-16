@@ -112,7 +112,10 @@ class MainFrame(wx.Frame):
             'reset_index': self.usagebox.reset_index,
             'count_orphans': self.usagebox.count_orphans,
             'check_updates': self.on_check_updates,
+            'add_account': self.usagebox.add_account,
+            'remove_account': self.usagebox.remove_account,
         }, self.folds, self.store_settings)
+        self.usagebox.on_login = self.settingsbox.set_login_state
         for page in (self.usagebox, self.ttsbox, self.settingsbox):
             self.book.AddPage(page, '')
 
@@ -274,6 +277,7 @@ class MainFrame(wx.Frame):
         self.last_data = data
         if self.widget is not None:
             self.widget.update(data)
+        self.settingsbox.set_accounts(data['accounts'])
         self.update_tray()
 
     def set_projects(self, key):
@@ -329,8 +333,8 @@ class MainFrame(wx.Frame):
         if self.tray is None or not self.last_data:
             return
         limits = self.last_data.get('limits') or []
-        self.tray.set_tip('\n'.join(f'{limit["name"]} {int(limit["percent"])}%'
-                                    for limit in limits))
+        self.tray.set_tip('\n'.join(f'{limit.get("title") or limit["name"]} '
+                                    f'{int(limit["percent"])}%' for limit in limits))
 
     def on_check_updates(self):
         self.settingsbox.check_now.set_tone('plain')

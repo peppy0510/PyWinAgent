@@ -7,6 +7,7 @@ email: peppy0510@hotmail.com
 '''
 
 
+import claudelogin
 import makeshortcut
 import subprocess
 import sys
@@ -14,6 +15,7 @@ import wx
 
 from controls import AboutCard
 from controls import ActionCard
+from controls import CardBase
 from controls import ChoiceCard
 from controls import LayoutCard
 from controls import Panel
@@ -49,6 +51,70 @@ SHORTCUT_ON = 'A shortcut is in the Start menu'
 UPDATE_NOTE = 'Look for a new release on GitHub'
 TRAY_NOTE = 'Also from the tray icon while the window is hidden'
 TRAY_NOTE_OFF = 'Needs the tray icon, under Window'
+ELSEWHERE_NOTE = 'Split plan limits into this device and other places'
+ELSEWHERE_NOTE_OFF = 'Claude limits are split only with one account'
+
+ACCOUNT_NOTE = 'Show its plan limits too'
+ACCOUNT_OFF = 'Turned off under Agents'
+ACCOUNT_NONE = 'No sign-in found on this device'
+ACCOUNT_STATES = {
+    'working': 'Opening the sign-in window…',
+    'refreshed': 'Signed in. Reading plan limits…',
+    'login': 'Sign in to the other account in the browser',
+    'missing': 'Claude Code was not found on this device',
+    'failed': 'Could not open the sign-in window',
+    'added': 'Added. Its limits are on the usage page',
+    'same': 'That is the Claude Code account, already shown',
+}
+ACCOUNT_ERRORS = {'expired': 'sign-in expired', 'signed_out': 'signed out'}
+
+
+def describe_account(item):
+    agent = next(name for key, name, _ in AGENTS if key == item['provider'])
+    note = None
+    if item['account'] == claudelogin.MAIN:
+        note = 'Claude Code sign-in'
+    elif item['provider'] != 'claude':
+        note = item['name']
+    error = ACCOUNT_ERRORS.get((item['status'] or {}).get('error'))
+    return ' · '.join(part for part in (agent, item['plan'], note, error) if part)
+
+
+class AccountCard(ActionCard):
+
+    def __init__(self, parent, theme, account, on_remove):
+        super().__init__(parent, theme, '', '', 'Remove', self.on_press_remove)
+        self.set_captions('Confirm')
+        self.account = account
+        self.on_remove = on_remove
+        self.timer = wx.Timer(self)
+        self.Bind(wx.EVT_TIMER, lambda event: self.disarm(), self.timer)
+
+    def set_account(self, item):
+        label = item['email'] or 'Claude account'
+        if label != self.label:
+            self.label = label
+            self.Refresh()
+        if item['twin'] == claudelogin.MAIN:
+            self.set_description('Same account as Claude Code, shown once')
+        elif item['twin']:
+            self.set_description('Same account as the one above, shown once')
+        else:
+            self.set_description(describe_account(item))
+
+    def on_press_remove(self):
+        if self.tone == 'warn':
+            self.disarm()
+            self.on_remove(self.account)
+            return
+        self.set_tone('warn')
+        self.set_caption('Confirm')
+        self.timer.StartOnce(REINDEX_CONFIRM_MS)
+
+    def disarm(self):
+        self.timer.Stop()
+        self.set_tone('plain')
+        self.set_caption('Remove')
 
 
 class SettingsBox(ScrollArea):
@@ -82,9 +148,14 @@ class SettingsBox(ScrollArea):
 
         self.agents = {key: toggle(label, description) for key, label, description in AGENTS}
 
+        # each agent signs these in and out by itself, so there is nothing to press
+        self.agent_accounts = {key: CardBase(board, theme, label, '') for key, label, _ in AGENTS}
+        self.accounts = {}
+        self.add_account = ActionCard(board, theme, 'Another Claude account', ACCOUNT_NOTE, 'Add',
+                                      lambda: self.run('add_account'))
+
         self.wide = toggle('Wide layout', 'Lay sections out in columns when the window is wide')
-        self.elsewhere = toggle('Show elsewhere',
-                                'Split plan limits into this device and other places')
+        self.elsewhere = toggle('Show elsewhere', ELSEWHERE_NOTE)
         self.widget = toggle('Floating usage widget', 'Small always-on-top quota pace window')
 
         self.currency = ChoiceCard(board, theme, 'Currency', 'Money on the usage page',
@@ -176,6 +247,17 @@ class SettingsBox(ScrollArea):
                                                          self.autohide, self.shortcut) if card)),
             ('appearance', 'Appearance', (self.theme_choice, self.wide, self.elsewhere)),
             ('agents', 'Agents', tuple(self.agents.values())),
+        )]
+
+        self.accounts_sizer = wx.BoxSizer(wx.VERTICAL)
+        claude, *others = self.agent_accounts.values()
+        self.accounts_panel = self.add_panel('accounts', 'Accounts',
+                                             (claude, self.accounts_sizer, *others,
+                                              self.add_account),
+                                             rows=self.get_account_rows())
+        panels.append(self.accounts_panel)
+
+        panels += [self.add_panel(key, title, cards) for key, title, cards in (
             ('widget', 'Widget', (self.widget,)),
             ('currency', 'Currency', (self.currency, self.krw, self.jpy)),
         )]
@@ -239,6 +321,57 @@ class SettingsBox(ScrollArea):
         self.content.Layout()
         self.fit()
         self.Refresh()
+
+    def get_account_rows(self):
+        claude, *others = self.agent_accounts.values()
+        return [claude, *self.accounts.values(), *others, self.add_account]
+
+    def set_accounts(self, items):
+        known = {item['account']: item for item in items}
+        for key, label, _ in AGENTS:
+            card, item = self.agent_accounts[key], known.get(key)
+            if item is None:
+                card.label, card.description = label, ACCOUNT_OFF
+            elif item['email'] or item['provider'] == 'claude':
+                card.label, card.description = item['email'] or label, describe_account(item)
+            else:
+                card.label, card.description = label, ACCOUNT_NONE
+            card.Refresh()
+        several = sum(item['provider'] == 'claude' and item['twin'] is None for item in items) > 1
+        items = [item for item in items if item['account'] not in self.agent_accounts]
+        keys = [item['account'] for item in items]
+        if keys != list(self.accounts):
+            if set(keys) < set(self.accounts):
+                self.add_account.set_description(ACCOUNT_NOTE)
+            self.accounts_sizer.Clear()
+            for key in [key for key in self.accounts if key not in keys]:
+                card = self.accounts.pop(key)
+                card.timer.Stop()
+                card.Destroy()
+            for key in keys:
+                if key not in self.accounts:
+                    card = self.accounts[key] = AccountCard(
+                        self.content, self.theme, key,
+                        lambda account: self.run('remove_account', account))
+                    self.bind_wheel(card)
+            self.accounts = {key: self.accounts[key] for key in keys}
+            for card in self.accounts.values():
+                self.accounts_sizer.Add(card, 0, wx.EXPAND)
+            self.accounts_panel.set_rows(self.get_account_rows())
+            self.accounts_panel.apply_fold()
+            self.relayout_panels()
+        for item in items:
+            self.accounts[item['account']].set_account(item)
+        if self.add_account.description == ACCOUNT_STATES['refreshed']:
+            self.add_account.set_description(ACCOUNT_NOTE)
+        note = ELSEWHERE_NOTE_OFF if several else ELSEWHERE_NOTE
+        if note != self.elsewhere.description:
+            self.elsewhere.description = note
+            self.elsewhere.Refresh()
+
+    def set_login_state(self, account, state):
+        if account != claudelogin.MAIN and account not in self.accounts:
+            self.add_account.set_description(ACCOUNT_STATES.get(state, ACCOUNT_NOTE))
 
     def on_drag(self, card, phase, screen_y):
         key = next(name for name, value in self.layout.items() if value is card)
@@ -337,10 +470,10 @@ class SettingsBox(ScrollArea):
         self.reindex.set_caption('Reset index')
         self.reindex.set_description(REINDEX_NOTE)
 
-    def run(self, name):
+    def run(self, name, *args):
         action = self.actions.get(name)
         if action:
-            action()
+            action(*args)
 
     def get_agents(self):
         return {key: card.GetValue() for key, card in self.agents.items()}

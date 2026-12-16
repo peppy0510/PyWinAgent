@@ -657,6 +657,15 @@ class UsageIndex:
         finally:
             db.close()
 
+    def forget_account(self, account):
+        db = sqlite3.connect(self.path, timeout=30)
+        try:
+            db.execute('DELETE FROM meta WHERE key LIKE ?', (f'%:{account}',))
+            db.execute('DELETE FROM limits WHERE provider LIKE ?', (f'%:{account}',))
+            db.commit()
+        finally:
+            db.close()
+
 
 def read_antigravity():
     rows = []

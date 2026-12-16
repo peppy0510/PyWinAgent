@@ -15,6 +15,8 @@ import time
 import urllib.error
 import urllib.request
 
+import claudelogin
+
 from usageindex import as_dict
 from usageindex import as_epoch
 from usageindex import as_float
@@ -24,16 +26,18 @@ from usageindex import in_wsl
 
 
 USAGE_URL = 'https://api.anthropic.com/api/oauth/usage'
+PROFILE_URL = 'https://api.anthropic.com/api/oauth/profile'
 
-CLAUDE_PROFILE = os.path.join(os.path.expanduser('~'), '.claude.json')
-
-CREDENTIALS = (os.path.join(os.path.expanduser('~'), '.claude', '.credentials.json'),
-               *in_wsl('.claude', '.credentials.json'))
+CREDENTIALS = (claudelogin.CREDENTIALS, *in_wsl('.claude', '.credentials.json'))
 
 CODEX_RESETS_URL = 'https://chatgpt.com/backend-api/wham/rate-limit-reset-credits'
 
 CODEX_AUTHS = (os.path.join(os.path.expanduser('~'), '.codex', 'auth.json'),
                *in_wsl('.codex', 'auth.json'))
+
+# ~/.gemini/google_accounts.json is the Gemini CLI's and can name another account
+ANTIGRAVITY_STORAGE = os.path.join(os.environ.get('APPDATA', ''), 'Antigravity',
+                                   'app_storage.json')
 
 LIMIT_NAMES = {'session': '5-hour', 'weekly_all': 'Weekly'}
 
@@ -47,7 +51,10 @@ SESSION_WINDOW = 5 * 3600
 WEEKLY_WINDOW = 7 * 86400
 
 
-last_error = None
+def get_credentials(account):
+    if account == claudelogin.MAIN:
+        return CREDENTIALS
+    return (claudelogin.get_credentials(account),)
 
 
 def read_token(path):
@@ -62,8 +69,8 @@ def read_token(path):
     return as_text(oauth.get('accessToken')) or None, False
 
 
-def read_plan():
-    for path in CREDENTIALS:
+def read_plan(account):
+    for path in get_credentials(account):
         try:
             with open(path, encoding='utf-8') as file:
                 oauth = json.load(file)['claudeAiOauth']
@@ -75,8 +82,8 @@ def read_plan():
     return None
 
 
-def get_plan_name():
-    plan = read_plan()
+def get_plan_name(account):
+    plan = read_plan(account)
     if not plan:
         return None
     kind, tier = plan
@@ -87,15 +94,6 @@ def get_plan_name():
     if found and kind == 'max':
         name += f' {found.group(1)}x'
     return name
-
-
-def get_claude_account():
-    try:
-        with open(CLAUDE_PROFILE, encoding='utf-8') as file:
-            account = json.load(file).get('oauthAccount') or {}
-    except Exception:
-        return None, None
-    return account.get('displayName') or None, account.get('emailAddress') or None
 
 
 def get_codex_account():
@@ -111,8 +109,16 @@ def get_codex_account():
     return None, None
 
 
-def ask_limits(token):
-    request = urllib.request.Request(USAGE_URL, headers={
+def get_antigravity_account():
+    try:
+        with open(ANTIGRAVITY_STORAGE, encoding='utf-8') as file:
+            return as_text(json.load(file).get('agy.onboarding.lastLoginUsername')) or None
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
+def ask_claude(url, token):
+    request = urllib.request.Request(url, headers={
         'Authorization': 'Bearer ' + token,
         'anthropic-beta': 'oauth-2025-04-20',
         'Accept': 'application/json'})
@@ -123,6 +129,28 @@ def ask_limits(token):
         return None, 'expired' if error.code in (401, 403) else 'offline'
     except Exception:
         return None, 'offline'
+
+
+profiles = {}
+
+
+def get_profile(account, token):
+    # ~/.claude.json can name another account: every Claude app window writes it too
+    known = profiles.get(account)
+    if known and known[0] == token:
+        return known[1]
+    body, _ = ask_claude(PROFILE_URL, token)
+    body = as_dict(body)
+    person, group = as_dict(body.get('account')), as_dict(body.get('organization'))
+    if not person:
+        return None
+    ids = as_text(person.get('uuid')), as_text(group.get('uuid'))
+    profile = {'id': '/'.join(ids) if all(ids) else None,
+               'name': as_text(person.get('display_name')) or as_text(person.get('full_name')),
+               'email': as_text(person.get('email')),
+               'plan': as_text(group.get('plan_display_name')) or get_plan_name(account)}
+    profiles[account] = (token, profile)
+    return profile
 
 
 def get_reset_seconds(stamp):
@@ -146,24 +174,22 @@ def get_limit_items(body):
     return items
 
 
-def get_limits():
+def get_limits(account):
     # never refresh the token here: refresh tokens rotate and would sign Claude Code out
-    global last_error
     body = None
     error = None
     expired = 0
-    for path in CREDENTIALS:
+    for path in get_credentials(account):
         token, stale = read_token(path)
         expired += stale
         if token:
-            body, error = ask_limits(token)
+            body, error = ask_claude(USAGE_URL, token)
         if body:
             break
     if not isinstance(body, dict):
-        last_error = error or ('expired' if expired else
-                               'signed_out' if body is None else 'offline')
-        return None
-    last_error = None
+        return None, error or ('expired' if expired else
+                               'signed_out' if body is None else 'offline'), None
+    profile = get_profile(account, token)
 
     # a model-scoped weekly limit may only take its share of the weekly one
     shares = {}
@@ -171,9 +197,6 @@ def get_limits():
         share = as_dict(share)
         if isinstance(share.get('limit_index'), int):
             shares[share['limit_index']] = share
-    # verified Ultra accounts have no 5-hour limit, yet the API still counts one and nothing
-    # says whether this account is verified; is_active only marks the tightest limit
-    ultra = get_plan_name() == 'Ultra'
     limits = []
     for order, item in get_limit_items(body):
         kind = as_text(item.get('kind'))
@@ -189,14 +212,12 @@ def get_limits():
         severity = as_text(item.get('severity')) or 'normal'
         limit = {'name': name, 'percent': percent, 'severity': severity,
                  'remains': remains, 'window': window}
-        if ultra and kind == 'session' and severity == 'normal' and percent < 100:
-            limit['relaxed'] = True
         cap = as_float(shares.get(order, {}).get('allowance_percent_of_weekly'))
         if cap is not None:
             limit['cap'] = cap
             limit['of_weekly'] = as_float(shares[order].get('used_percent_of_weekly')) or 0
         limits.append(limit)
-    return limits
+    return limits, None, profile
 
 
 codex_resets_error = None

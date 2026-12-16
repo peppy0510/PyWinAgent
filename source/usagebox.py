@@ -124,7 +124,7 @@ SIGN_IN_REASONS = {
     'expired': 'Claude sign-in token expired.',
     'signed_out': 'Plan limits need a Claude Code sign-in; the Claude app sign-in is not enough.',
 }
-WEEKDAYS =('Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun')
+WEEKDAYS = ('Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun')
 
 DATA_OPTIONS = ('agents', 'hidden', 'excluded', 'currency', 'rate')
 
@@ -626,8 +626,13 @@ class BandHeader(PanelHeader):
             self.value = value
             self.Refresh()
 
-    def set_plans(self, plans):
-        plans = [(plan['provider'], plan['name']) for plan in plans or ()]
+    def set_plans(self, groups):
+        names = {}
+        for group in groups:
+            plans = names.setdefault(group['provider'], [])
+            if group['plan'] and group['plan'] not in plans:
+                plans.append(group['plan'])
+        plans = [(provider, ' + '.join(plans)) for provider, plans in names.items() if plans]
         if plans != self.plans:
             self.plans = plans
             self.Refresh()
@@ -824,13 +829,14 @@ class UsageBox(ScrollArea):
         self.pending = False
         self.ready = False
         self.refreshing = False
-        self.last_refresh_try = 0
+        self.last_refresh_try = {}
         self.last_expiry_check = 0
         self.last_run = 0
         self.last_git = 0
         self.last_clock = 0
         self.on_options = on_options
         self.on_data = None
+        self.on_login = None
         self.index = usageindex.UsageIndex()
         self.options = {
             'agents': ('claude',),
@@ -844,7 +850,9 @@ class UsageBox(ScrollArea):
         }
         self.data = None
         self.drawn = False
-        self.login_state = None
+        self.login_states = {}
+        self.login_timers = {}
+        self.added = None
         stored = settings.get('usage_view') or {}
         self.view = {key: stored.get(key, value) if stored.get(key) in
                      [choice[0] for choice in CHOICES[key]] else value
@@ -1001,15 +1009,19 @@ class UsageBox(ScrollArea):
             self.root.Show(self.banner, shown)
             self.relayout()
 
-    def set_login_state(self, state):
-        self.login_state = state
+    def set_login_state(self, account, state):
+        self.login_states[account] = state
         self.refresh_bodies(('planUsage',))
+        if self.on_login:
+            self.on_login(account, state)
 
     def deliver(self, data):
         self.data = data
-        if not data.get('claude_status'):
-            self.login_state = None
-        self.headers['header'].set_plans(data.get('plans'))
+        for item in data['accounts']:
+            if not item['status']:
+                self.login_states.pop(item['account'], None)
+        self.settle_added(data)
+        self.headers['header'].set_plans(data['limit_groups'])
         self.refresh_band.set_enabled(True)
         self.refresh_band.set_subtitle('last run · ' + ago(data['updated'] * 1000))
         self.refresh_bodies()
@@ -1018,6 +1030,17 @@ class UsageBox(ScrollArea):
             self.relayout_panels()
         if self.on_data:
             self.on_data(data)
+
+    def settle_added(self, data):
+        item = next((item for item in data['accounts'] if item['account'] == self.added), None)
+        if item is None or item['status']:
+            return
+        self.added = None
+        if self.on_login:
+            self.on_login(item['account'], 'same' if item['twin'] else 'added')
+        if item['twin']:
+            data['accounts'].remove(item)
+            self.remove_account(item['account'])
 
     def on_reload(self):
         self.refresh_band.set_enabled(False)
@@ -1068,38 +1091,35 @@ class UsageBox(ScrollArea):
         x, span, y = PAD, width - PAD * 2, PAD
         if data is None:
             return self.draw_skeleton_rows(p, x, y, span, 5, 0.38, 0.12, 14) + PAD
-        limits, status = data['limits'], data.get('claude_status')
-        if limits is None:
-            if status:
-                return self.draw_limit_note(p, x, y, span, status) + PAD
-            return self.draw_empty(p, 'plan limits unavailable', x, y, span) + PAD
-        if not limits:
+        groups = [group for group in data['limit_groups']
+                  if group['limits'] or group['provider'] == 'claude']
+        if not groups:
             return self.draw_empty(p, 'nothing running against a limit', x, y, span) + PAD
-        if status:
-            y = self.draw_limit_note(p, x, y, span, status)
-
-        plans = {plan['provider']: plan for plan in data.get('plans') or ()}
-        groups = []
-        for limit in limits:
-            provider = limit.get('provider') or 'claude'
-            if not groups or groups[-1][0] != provider:
-                groups.append((provider, []))
-            groups[-1][1].append(limit)
-        for index, (provider, rows) in enumerate(groups):
+        providers = [group['provider'] for group in groups]
+        for index, group in enumerate(groups):
+            provider = group['provider']
             if index:
                 y += PAD
                 p.fill('rim', x, y, span, 1)
                 y += 1 + PAD
-            y = self.draw_brand(p, provider, plans.get(provider) or {}, x, y, span)
-            for order, limit in enumerate(rows):
+            y = self.draw_brand(p, group, x, y, span, providers.count(provider) > 1)
+            if group['status']:
+                y = self.draw_limit_note(p, group, x, y, span)
+                if group['limits']:
+                    y += PAD
+            elif not group['limits']:
+                p.text('nothing running against a limit', x, y, NOTE, 'dim', limit=span)
+                y += LINE[NOTE]
+            for order, limit in enumerate(group['limits']):
                 if order:
                     y += PAD
-                y = self.draw_limit(p, limit, x, y, span)
+                y = self.draw_limit(p, limit, group['account'], x, y, span)
             if provider == 'codex':
                 y = self.draw_resets(p, data.get('codex_resets'), x, y, span)
         return y + PAD
 
-    def draw_limit_note(self, p, x, y, width, status):
+    def draw_limit_note(self, p, group, x, y, width):
+        status, account = group['status'], group['account']
         reason = SIGN_IN_REASONS.get(status.get('error'),
                                      'Could not reach Claude for plan limits.')
         if status.get('age') is None:
@@ -1108,8 +1128,8 @@ class UsageBox(ScrollArea):
             shown = f' Showing the last snapshot from {ago((time.time() - status["age"]) * 1000)}.'
         lines = p.wrap(reason + shown, NOTE, width - 16)
         action = None
-        if self.login_state:
-            action = LOGIN_TEXT.get(self.login_state, '')
+        if self.login_states.get(account):
+            action = LOGIN_TEXT.get(self.login_states[account], '')
         elif status.get('error') in SIGN_IN_REASONS:
             action = 'link'
         height = 6 + len(lines) * LINE[NOTE] + (4 + LINE[NOTE] if action else 0) + 6
@@ -1119,12 +1139,14 @@ class UsageBox(ScrollArea):
             p.text(line, x + 8, top, NOTE, 'dim')
             top += LINE[NOTE]
         if action == 'link':
-            p.link('Sign in', x + 8, top + 4, 'claude-login', self.sign_in)
+            p.link('Sign in', x + 8, top + 4, 'login:' + account,
+                   lambda: self.sign_in(account, group['email']))
         elif action:
             p.text(action, x + 8, top + 4, NOTE, 'dim', limit=width - 16)
-        return y + height + PAD
+        return y + height
 
-    def draw_brand(self, p, provider, plan, x, y, width):
+    def draw_brand(self, p, group, x, y, width, several):
+        provider = group['provider']
         name = provider
         if provider == 'codex':
             name = 'codex-dark' if self.theme['titlebar_dark'] else 'codex-light'
@@ -1137,15 +1159,17 @@ class UsageBox(ScrollArea):
         left += p.text_on(AGENT_NAMES.get(provider, provider), left, base, BODY, bold=True) + 7
         url = STATUS_PAGES.get(provider)
         chip = get_chip_width('Status') + STATUS_GAP if url else 0
-        left += p.text_on(plan.get('name', ''), left, base, NOTE, 'dim',
+        left += p.text_on(group['plan'] or '', left, base, NOTE, 'dim',
                           limit=x + width - left - chip)
         if url:
             p.chip(left + STATUS_GAP, y + (LINE[BODY] - CHIP_HEIGHT) // 2, 'Status',
-                   'status:' + provider, lambda: wx.LaunchDefaultBrowser(url))
+                   'status:' + group['account'], lambda: wx.LaunchDefaultBrowser(url))
             left += chip
-        if plan.get('account'):
+        # the same person may own every account, so the address tells them apart
+        person = group['email'] if several else group['name']
+        if person:
             right = x + width
-            shown = p.text_on(plan['account'], right, base, NOTE, 'dim', align='right',
+            shown = p.text_on(person, right, base, NOTE, 'dim', align='right',
                               limit=right - left - 12 - ACCOUNT_ICON - 4)
             if shown:
                 icon = right - shown - 4 - ACCOUNT_ICON
@@ -1153,9 +1177,9 @@ class UsageBox(ScrollArea):
                 icons.draw_glyph(p.gc, 'person', icon + ACCOUNT_ICON / 2.0,
                                  base - (ink_bottom - ink_top) / 2.0, ACCOUNT_ICON,
                                  p.colour('dim'))
-                if plan.get('email'):
-                    p.zone(icon, y, right - icon, LINE[BODY], 'account:' + provider,
-                           tip=plan['email'])
+                if group['email']:
+                    p.zone(icon, y, right - icon, LINE[BODY], 'account:' + group['account'],
+                           tip=group['email'])
         return y + LINE[BODY] + 10
 
     def get_tint(self, limit):
@@ -1163,10 +1187,10 @@ class UsageBox(ScrollArea):
             return 'close'
         return 'warn' if limit['severity'] == 'warning' else 'accent'
 
-    def draw_limit(self, p, limit, x, y, width):
+    def draw_limit(self, p, limit, account, x, y, width):
         tint = self.get_tint(limit)
         stale = limit.get('stale')
-        p.fade = 0.45 if stale or limit.get('relaxed') else 0.0
+        p.fade = 0.45 if stale else 0.0
         name = limit['name']
         if name.startswith('Codex · '):
             name = name[len('Codex · '):]
@@ -1177,16 +1201,13 @@ class UsageBox(ScrollArea):
             right -= 8 + p.text_on(f'{int(limit["elapsed"])}% elapsed', right - 8, base, NOTE,
                                    'dim', align='right')
         name_width = p.text_on(name, x, base, BODY)
-        cap = None
-        if limit.get('cap') is not None:
-            cap = f'{int(limit["of_weekly"])}% of weekly · cap {int(limit["cap"])}%'
-        when = (cap + ' · ' if cap else '') + (limit.get('when') or '') + (' · ' + clock(limit['reset_at'])
-                                            if limit.get('reset_at') else '')
-        if limit.get('relaxed'):
-            when = 'Ultra: likely not enforced · ' + when
-        if stale:
-            when += ' · cached'
-        p.text_on(when, x + name_width + 8, base, NOTE, 'dim', limit=right - 8 - (x + name_width + 8))
+        capped = limit.get('cap') is not None
+        when = limit.get('when') or ''
+        full = when + (' · ' + clock(limit['reset_at']) if limit.get('reset_at') else '')
+        cached = ' · cached' if stale else ''
+        # a capped limit has the longer name, so its clock goes on the line below
+        p.text_on((when if capped else full) + cached, x + name_width + 8, base, NOTE, 'dim',
+                  limit=right - 8 - (x + name_width + 8))
         y += LINE[MAIN] + 5
         p.fill('grid', x, y, width, BAR_HEIGHT, BAR_RADIUS)
         if limit.get('elapsed') is not None:
@@ -1215,12 +1236,17 @@ class UsageBox(ScrollArea):
         if split:
             fields.append(f'This device ≈ {js_round(share["here"])}% · elsewhere ≈ '
                           f'{js_round(share["elsewhere"])}%')
-        if when.strip(' ·'):
-            fields.append(when.strip(' ·'))
-        p.zone(x, y - 5, width, BAR_HEIGHT + 10, f'limit:{limit["name"]}', tip='  '.join(fields))
+        if capped:
+            fields.append(f'{int(limit["of_weekly"])}% of weekly · cap {int(limit["cap"])}%')
+        if (full + cached).strip(' ·'):
+            fields.append((full + cached).strip(' ·'))
+        p.zone(x, y - 5, width, BAR_HEIGHT + 10, f'limit:{account}:{limit["name"]}',
+               tip='  '.join(fields))
         y += BAR_HEIGHT
         if share:
             y = self.draw_share(p, share, x, y, width)
+        if capped:
+            y = self.draw_cap(p, limit, x, y, width)
         if limit.get('reached') and limit.get('until'):
             y += 8
             base = p.baseline(HUGE, y, LINE[HUGE], True)
@@ -1230,6 +1256,17 @@ class UsageBox(ScrollArea):
             y += LINE[HUGE]
         p.fade = 0.0
         return y
+
+    def draw_cap(self, p, limit, x, y, width):
+        y += 5
+        parts = []
+        if limit.get('reset_at'):
+            parts += [('Resets ', 'dim', False), (clock(limit['reset_at']), 'text', True),
+                      ('   ', 'dim', False)]
+        parts += [(f'{int(limit["of_weekly"])}%', 'text', True),
+                  (' of weekly   Cap ', 'dim', False), (f'{int(limit["cap"])}%', 'text', True)]
+        p.rich(parts, x, y, NOTE, limit=width)
+        return y + LINE[NOTE]
 
     def draw_share(self, p, share, x, y, width):
         y += 5
@@ -1951,33 +1988,62 @@ class UsageBox(ScrollArea):
                 'usage_folded_sections': sorted(self.folded),
                 'usage_view': {key: self.view[key] for key in VIEW_DEFAULTS}}
 
-    def sign_in(self):
-        self.set_login_state('working')
+    def add_account(self):
+        try:
+            account = claudelogin.create_account()
+        except OSError:
+            traceback.print_exc()
+            if self.on_login:
+                self.on_login(None, 'failed')
+            return
+        self.added = account
+        self.sign_in(account)
+
+    def remove_account(self, account):
+        if account in self.login_timers:
+            self.login_timers.pop(account).Stop()
+        self.login_states.pop(account, None)
+
+        def run():
+            claudelogin.remove_account(account)
+            try:
+                dashboard.forget_account(self.index, account)
+            except Exception:
+                traceback.print_exc()
+            call_painted(self, self.reload, True)
+        threading.Thread(target=run, daemon=True).start()
+
+    def sign_in(self, account=claudelogin.MAIN, email=None):
+        self.set_login_state(account, 'working')
         self.refreshing = True
 
         def run():
-            result = claudelogin.sign_in()
-            call_painted(self, self.after_sign_in, result)
+            result = claudelogin.sign_in(account, email)
+            call_painted(self, self.after_sign_in, account, result)
         threading.Thread(target=run, daemon=True).start()
 
-    def after_sign_in(self, result):
+    def after_sign_in(self, account, result):
         self.refreshing = False
-        self.set_login_state(result)
+        self.set_login_state(account, result)
         if result == 'refreshed':
             self.reload(force=True)
         elif result == 'login':
-            self.login_since = time.time()
-            self.login_before = claudelogin.read_expiry()
-            self.login_timer = wx.CallLater(LOGIN_POLL_MS, self.watch_login)
+            self.watch_login(account, time.time(), claudelogin.read_expiry(account))
 
-    def watch_login(self):
-        expiry = claudelogin.read_expiry()
-        if expiry and expiry != self.login_before and expiry > time.time():
-            self.set_login_state('refreshed')
+    def watch_login(self, account, since, before):
+        expiry = claudelogin.read_expiry(account)
+        if expiry and expiry != before and expiry > time.time():
+            self.login_timers.pop(account, None)
+            self.set_login_state(account, 'refreshed')
             self.reload(force=True)
-            return
-        if time.time() - self.login_since < LOGIN_POLL_LIMIT:
-            self.login_timer = wx.CallLater(LOGIN_POLL_MS, self.watch_login)
+        elif time.time() - since < LOGIN_POLL_LIMIT:
+            if account in self.login_timers:
+                self.login_timers[account].Stop()
+            self.login_timers[account] = wx.CallLater(LOGIN_POLL_MS, self.watch_login, account,
+                                                      since, before)
+        else:
+            self.login_timers.pop(account, None)
+            self.set_login_state(account, None)
 
     def toggle_project(self, command, project):
         key = 'excluded' if command == 'exclude' else 'hidden'
@@ -2066,31 +2132,34 @@ class UsageBox(ScrollArea):
         if now - self.last_expiry_check < EXPIRY_CHECK:
             return
         self.last_expiry_check = now
-        expiry = claudelogin.read_expiry()
-        if expiry is None or expiry > now + claudelogin.REFRESH_SKEW:
+        # one at a time; the next check takes the next account
+        for account in claudelogin.get_accounts():
+            expiry = claudelogin.read_expiry(account)
+            if expiry is None or expiry > now + claudelogin.REFRESH_SKEW:
+                continue
+            if now - self.last_refresh_try.get(account, 0) < AUTO_REFRESH_RETRY:
+                continue
+            self.refreshing = True
+            self.last_refresh_try[account] = now
+            threading.Thread(target=self.auto_refresh, args=(account, now), daemon=True).start()
             return
-        if now - self.last_refresh_try < AUTO_REFRESH_RETRY:
-            return
-        self.refreshing = True
-        self.last_refresh_try = now
 
-        def run():
-            refreshed = False
-            try:
-                if self.take_refresh_slot(now):
-                    claude = claudelogin.find_claude()
-                    refreshed = bool(claude) and claudelogin.refresh(claude)
-            except Exception:
-                traceback.print_exc()
-            call_painted(self, self.after_auto_refresh, refreshed)
-        threading.Thread(target=run, daemon=True).start()
+    def auto_refresh(self, account, now):
+        refreshed = False
+        try:
+            if self.take_refresh_slot(account, now):
+                claude = claudelogin.find_claude()
+                refreshed = bool(claude) and claudelogin.refresh(claude, account)
+        except Exception:
+            traceback.print_exc()
+        call_painted(self, self.after_auto_refresh, refreshed)
 
-    def take_refresh_slot(self, now):
-        recent = [stamp for stamp in (self.index.get_meta(AUTO_REFRESH_KEY) or [])
-                  if now - stamp < 86400]
+    def take_refresh_slot(self, account, now):
+        key = claudelogin.get_key(AUTO_REFRESH_KEY, account)
+        recent = [stamp for stamp in (self.index.get_meta(key) or []) if now - stamp < 86400]
         if len(recent) >= AUTO_REFRESH_DAILY_CAP:
             return False
-        self.index.set_meta(AUTO_REFRESH_KEY, recent + [now])
+        self.index.set_meta(key, recent + [now])
         return True
 
     def after_auto_refresh(self, refreshed):

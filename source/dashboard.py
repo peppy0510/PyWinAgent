@@ -11,6 +11,7 @@ import bisect
 import sqlite3
 import time
 
+import claudelogin
 import gitstats
 import usagedata
 import usageindex
@@ -32,7 +33,7 @@ TOKENS = 'input + output + cache_write + cache_read'
 AGENT_NAMES = {'claude': 'Claude', 'codex': 'Codex', 'antigravity': 'Antigravity'}
 
 CLAUDE_LIMITS_TTL = 5 * 60
-claude_limits = {'at': 0, 'value': None}
+claude_limits = {}
 
 SHARE_DAYS = 14
 # a limit reading can lag the call that moved it by one poll
@@ -46,28 +47,31 @@ SHARE_SLACK = 1.5
 SAME_RESET = 120
 
 
-def get_claude_limits(index, fresh):
+def get_claude_limits(index, account, fresh):
     now = time.time()
-    if fresh or now - claude_limits['at'] > CLAUDE_LIMITS_TTL:
-        claude_limits['value'] = usagedata.get_limits()
-        claude_limits['error'] = usagedata.last_error
-        claude_limits['at'] = now
-        if claude_limits['value'] is not None:
-            index.add_limits('claude', now, [
+    key = claudelogin.get_key('claude_limits', account)
+    held = claude_limits.get(account)
+    if fresh or held is None or now - held['at'] > CLAUDE_LIMITS_TTL:
+        value, error, profile = usagedata.get_limits(account)
+        held = claude_limits[account] = {'at': now, 'value': value, 'error': error,
+                                         'profile': profile}
+        if value is not None:
+            index.add_limits(claudelogin.get_key('claude', account), now, [
                 (limit['name'], limit['percent'], now + limit['remains'])
-                for limit in claude_limits['value'] if limit['remains'] is not None])
-            index.set_meta('claude_limits', {'at': now, 'limits': [
+                for limit in value if limit['remains'] is not None])
+            index.set_meta(key, {'at': now, 'profile': profile, 'limits': [
                 dict(limit, resets_at=None if limit['remains'] is None else now + limit['remains'])
-                for limit in claude_limits['value']]})
-    if claude_limits['value'] is not None:
-        spent = now - claude_limits['at']
+                for limit in value]})
+    if held['value'] is not None:
+        spent = now - held['at']
         return [dict(limit, remains=None if limit['remains'] is None else
-                     max(0, limit['remains'] - spent)) for limit in claude_limits['value']], None
+                     max(0, limit['remains'] - spent))
+                for limit in held['value']], None, held['profile']
 
-    status = {'error': claude_limits.get('error') or 'offline', 'age': None}
-    stored = index.get_meta('claude_limits')
+    status = {'error': held['error'] or 'offline', 'age': None}
+    stored = index.get_meta(key)
     if not stored:
-        return None, status
+        return None, status, None
     status['age'] = now - stored['at']
     limits = []
     for limit in stored['limits']:
@@ -80,7 +84,67 @@ def get_claude_limits(index, fresh):
         else:
             limit['remains'] = resets_at - now
         limits.append(limit)
-    return limits, status
+    return limits, status, stored.get('profile')
+
+
+def get_claude_accounts(index, options, fresh):
+    if 'claude' not in options['agents']:
+        return []
+    accounts = []
+    for account in claudelogin.get_accounts():
+        limits, status, profile = get_claude_limits(index, account, fresh)
+        profile = profile or {}
+        item = {'provider': 'claude', 'account': account, 'limits': limits, 'status': status,
+                'id': profile.get('id'), 'name': profile.get('name'),
+                'email': profile.get('email'),
+                'plan': profile.get('plan') or usagedata.get_plan_name(account), 'twin': None}
+        twin = next((other for other in accounts if item['id'] and other['id'] == item['id'] and
+                     other['twin'] is None), None)
+        if twin and twin['account'] == claudelogin.MAIN and twin['status'] and not status:
+            # Claude Code's own sign-in fails, so the working one shows the limits
+            twin['twin'] = account
+        elif twin and (twin['account'] == claudelogin.MAIN or (status and twin['status'])):
+            item['twin'] = twin['account']
+        elif twin:
+            # added twice: the newer sign-in stays while it works
+            spare = item if status else twin
+            claudelogin.remove_account(spare['account'])
+            forget_account(index, spare['account'])
+            if spare is item:
+                continue
+            accounts.remove(twin)
+        accounts.append(item)
+    return accounts
+
+
+def get_other_accounts(index, options):
+    accounts = []
+    if 'codex' in options['agents']:
+        name, email = usagedata.get_codex_account()
+        stored = index.get_meta('codex_limits') or {}
+        kind = usageindex.as_text(usageindex.as_dict(stored.get('limits')).get('plan_type'))
+        accounts.append({'provider': 'codex', 'account': 'codex', 'name': name, 'email': email,
+                         'plan': kind.replace('_', ' ').title()})
+    if 'antigravity' in options['agents']:
+        accounts.append({'provider': 'antigravity', 'account': 'antigravity', 'name': None,
+                         'email': usagedata.get_antigravity_account(), 'plan': None})
+    return [dict(item, status=None, twin=None) for item in accounts]
+
+
+def forget_account(index, account):
+    claude_limits.pop(account, None)
+    usagedata.profiles.pop(account, None)
+    index.forget_account(account)
+
+
+def get_short_names(accounts):
+    emails = [item['email'] or '' for item in accounts]
+    names = [email.split('@')[0] for email in emails]
+    if len(set(names)) < len(names):
+        names = emails
+    # one address can belong to two organizations
+    return [f'{name or "Claude"} {order + 1}' if not name or names.count(name) > 1 else name
+            for order, name in enumerate(names)]
 
 
 codex_resets = {'at': 0, 'value': None}
@@ -283,23 +347,25 @@ def get_share(history, name, percent, reset_at, window):
     return {'here': here * scale, 'elsewhere': elsewhere * scale, 'unclear': unclear * scale}
 
 
-def get_limits(index, options, fresh=False):
-    limits = []
-    failed = False
-    claude_status = None
-    if 'claude' in options['agents']:
-        claude, claude_status = get_claude_limits(index, fresh)
-        if claude is None:
-            failed = True
-        else:
-            history = get_history(index, 'claude')
-            for limit in claude:
-                share = None
-                if ' · ' not in limit['name'] and limit['remains'] is not None:
-                    share = get_share(history, limit['name'], limit['percent'],
-                                      time.time() + limit['remains'], limit['window'])
-                limits.append(dict(limit, provider='claude', share=share))
-    if 'codex' in options['agents']:
+def get_limit_groups(index, accounts):
+    groups = [dict(item) for item in accounts
+              if item['provider'] == 'claude' and item['twin'] is None]
+    # the records do not say which account paid for a call, so only a lone one can be split
+    alone = len(groups) == 1
+    history = get_history(index, 'claude') if alone else None
+    for group, short in zip(groups, get_short_names(groups)):
+        limits = []
+        for limit in group['limits'] or ():
+            share = None
+            if ' · ' not in limit['name'] and limit['remains'] is not None:
+                share = get_share(history, limit['name'], limit['percent'],
+                                  time.time() + limit['remains'], limit['window'])
+            limits.append(dict(limit, provider='claude', share=share,
+                               title=limit['name'] if alone else f'{short} · {limit["name"]}'))
+        group['limits'] = limits
+    codex = next((item for item in accounts if item['provider'] == 'codex'), None)
+    if codex:
+        limits = []
         stored = index.get_meta('codex_limits') or {}
         rates = usageindex.as_dict(stored.get('limits'))
         defaults = ({'window_minutes': 300}, {'window_minutes': 10080})
@@ -327,8 +393,9 @@ def get_limits(index, options, fresh=False):
                            'severity': 'normal', 'remains': remains, 'window': minutes * 60,
                            'provider': 'codex',
                            'share': get_share(history, slot, percent, resets_at, minutes * 60)})
+        groups.append(dict(codex, limits=limits))
     now = time.time()
-    for limit in limits:
+    for limit in [limit for group in groups for limit in group['limits']]:
         limit['when'] = limit.pop('idle', None) or usagedata.format_remaining(limit['remains'])
         limit['reached'] = limit['percent'] >= 100 and limit['remains'] is not None
         limit['until'] = now + limit['remains'] if limit['reached'] else None
@@ -336,9 +403,7 @@ def get_limits(index, options, fresh=False):
         window = limit.get('window')
         limit['elapsed'] = None if not window or limit['remains'] is None else \
             max(0, min(100, int(round((1 - limit['remains'] / float(window)) * 100))))
-    if failed and not limits:
-        return None, claude_status
-    return limits, claude_status
+    return groups
 
 
 def get_tool_filter(options):
@@ -349,24 +414,6 @@ def get_tool_filter(options):
                   f'WHERE project IN ({",".join("?" * len(excluded))}))')
         args = args + list(excluded)
     return where, args
-
-
-def get_plans(index, options):
-    plans = []
-    if 'claude' in options['agents']:
-        name = usagedata.get_plan_name()
-        if name:
-            account, email = usagedata.get_claude_account()
-            plans.append({'provider': 'claude', 'name': name, 'account': account,
-                          'email': email})
-    if 'codex' in options['agents']:
-        stored = index.get_meta('codex_limits') or {}
-        kind = usageindex.as_text(usageindex.as_dict(stored.get('limits')).get('plan_type'))
-        if kind:
-            account, email = usagedata.get_codex_account()
-            plans.append({'provider': 'codex', 'name': kind.replace('_', ' ').title(),
-                          'account': account, 'email': email})
-    return plans
 
 
 def get_daily(index, options, where, args, local):
@@ -545,17 +592,19 @@ def build(index, options, refresh_git=False, fresh_limits=False):
     where, args = get_filter(options)
     today = get_day()
     code, repos = get_code(index, options, refresh_git)
-    limits, claude_status = get_limits(index, options, fresh_limits)
+    accounts = get_claude_accounts(index, options, fresh_limits) + \
+        get_other_accounts(index, options)
+    groups = get_limit_groups(index, accounts)
     totals = get_aggregates(index, options, where, args, today)
     return {
         'agents': list(options['agents']),
         'claude': 'claude' in options['agents'],
         'today': totals['today'],
         'all': totals['all'],
-        'limits': limits,
-        'claude_status': claude_status,
+        'accounts': accounts,
+        'limit_groups': groups,
+        'limits': [limit for group in groups for limit in group['limits']],
         'codex_resets': get_codex_resets(index, options, fresh_limits),
-        'plans': get_plans(index, options),
         'daily': totals['daily'],
         'code': code,
         'repos': repos,

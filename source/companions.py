@@ -91,11 +91,15 @@ class QuotaWidget(wx.Frame):
         for index, limit in enumerate(self.limits):
             top = self.HEAD + index * self.ROW
             gc.SetFont(get_font(8), wx.Colour(theme['text']))
-            gc.DrawText(limit['name'], self.PADDING, top)
             right = f'{int(limit["percent"])}%'
             if limit.get('elapsed') is not None:
                 right += f' / {int(limit["elapsed"])}%'
-            gc.DrawText(right, width - self.PADDING - gc.GetTextExtent(right)[0], top)
+            left = width - self.PADDING - gc.GetTextExtent(right)[0]
+            gc.DrawText(right, left, top)
+            dc.SetFont(get_font(8))
+            title = wx.Control.Ellipsize(limit.get('title') or limit['name'], dc,
+                                         wx.ELLIPSIZE_START, int(left) - self.PADDING - 8)
+            gc.DrawText(title, self.PADDING, top)
             bar_top = top + 16
             gc.SetPen(wx.TRANSPARENT_PEN)
             gc.SetBrush(wx.Brush(wx.Colour(theme['grid'])))
