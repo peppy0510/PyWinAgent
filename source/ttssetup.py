@@ -180,6 +180,8 @@ def has_ours(path):
 
 def get_hook_state():
     installed = [found for found in map(has_ours, get_targets()) if found is not None]
+    if not installed:
+        return 'missing'
     if all(installed):
         return 'installed'
     if any(installed):
