@@ -20,8 +20,8 @@ import dashboard
 import icons
 import usageindex
 
-from controls import PanelHeader
 from controls import Panel
+from controls import PanelHeader
 from controls import ScrollArea
 from controls import draw_button
 from controls import draw_row_face
@@ -33,12 +33,12 @@ from utilities import BAND_INSET
 from utilities import BUTTON_GAP
 from utilities import BUTTON_HEIGHT
 from utilities import CHIP_HEIGHT
+from utilities import Canvas
 from utilities import HEADER_BAND
 from utilities import PANEL_GAP
 from utilities import PANEL_MARGIN
 from utilities import PANEL_PAD
 from utilities import PANEL_RADIUS
-from utilities import Canvas
 from utilities import call_painted
 from utilities import draw_card_rim
 from utilities import draw_chevron
@@ -1301,7 +1301,8 @@ class UsageBox(ScrollArea):
         nxt = credits[0].get('expires') if credits else None
         when = ('next expires in ' + countdown(nxt) if nxt else '') + \
             (' · cached' if resets.get('stale') else '')
-        p.text_on(when, x + name_width + 8, base, NOTE, 'dim', limit=right - 8 - (x + name_width + 8))
+        p.text_on(when, x + name_width + 8, base, NOTE, 'dim',
+                  limit=right - 8 - (x + name_width + 8))
         y += LINE[MAIN]
         if credits:
             y += 6
@@ -1364,10 +1365,12 @@ class UsageBox(ScrollArea):
                 size = max(1, round(abs(value) / span * area))
                 strong = point.get('now') or point.get('picked')
                 if value > 0:
-                    colour = palette['series1'] if strong else mix(palette['face'], palette['series1'], 0.55)
+                    colour = palette['series1'] if strong else mix(
+                        palette['face'], palette['series1'], 0.55)
                     top = zero - size
                 else:
-                    colour = palette['series2'] if strong else mix(palette['face'], palette['series2'], 0.70)
+                    colour = palette['series2'] if strong else mix(
+                        palette['face'], palette['series2'], 0.70)
                     top = zero
                 if p.body.hover == key:
                     colour = shade(colour, 1.2)
@@ -1555,7 +1558,7 @@ class UsageBox(ScrollArea):
                      'zone': f'{name}:{point["key"]}',
                      'action': lambda key=point['key']: self.pick(key),
                      'title': f'{bucket_label(point["key"], grain)}  {fmt(point[metric], 2)}  '
-                              f'{int(point["calls"])} requests  {signed(point["net"])} net lines'}
+                     f'{int(point["calls"])} requests  {signed(point["net"])} net lines'}
                     for point in points]
         y = self.draw_chart(p, x, y, area,
                             [(f'{"Cost" if metric == "cost" else "Tokens"} · peak {fmt(peak)}',
@@ -1657,7 +1660,8 @@ class UsageBox(ScrollArea):
             return y + 9 + PAD
         view = self.view
         hidden = data.get('hidden') or []
-        rows = [item for item in data['sessions'] if view['showHidden'] or item['project'] not in hidden]
+        rows = [item for item in data['sessions']
+                if view['showHidden'] or item['project'] not in hidden]
         live = [item for item in rows if item['state'] != 'idle']
         idle = len(rows) - len(live)
         if view['sessionFilter'] == 'active':
@@ -1685,7 +1689,7 @@ class UsageBox(ScrollArea):
         if hidden:
             verb = 'hide' if view['showHidden'] else 'show'
             foot.append(('hidden', f'{len(hidden)} hidden project{"" if len(hidden) == 1 else "s"} '
-                                   f'· {verb}', lambda: self.toggle_flag('showHidden')))
+                         f'· {verb}', lambda: self.toggle_flag('showHidden')))
         if foot:
             items = [(p.width(text, NOTE), lambda left, top, key=key, text=text, action=action:
                       p.link(text, left, top, 'foot:' + key, action)) for key, text, action in foot]
@@ -1707,12 +1711,14 @@ class UsageBox(ScrollArea):
         is_open = self.view['openSession'] == key
 
         base = p.baseline(MAIN, y, LINE[MAIN], True)
-        right = x + width - p.text_on(ago(item['last']), x + width, base, NOTE, 'dim', align='right') - 6
+        right = x + width - p.text_on(ago(item['last']), x +
+                                      width, base, NOTE, 'dim', align='right') - 6
         left = x + p.provider(item['provider'], x, base) + 6
         state = item['state']
         chip_width = p.width(state, SMALL, state == 'active') + 14
         chip_height = LINE[SMALL] + 4
-        project = p.fit(item['project'] or '(no folder)', MAIN, True, max(0, right - left - 6 - chip_width))
+        project = p.fit(item['project'] or '(no folder)', MAIN,
+                        True, max(0, right - left - 6 - chip_width))
         left += p.text_on(project, left, base, MAIN, bold=True) + 6
         tone = {'active': 'accent', 'waiting': 'warn'}.get(state, 'edge')
         chip_top = y + (LINE[MAIN] - chip_height) // 2
@@ -1864,7 +1870,7 @@ class UsageBox(ScrollArea):
         peak_hour = values.index(peak)
         points = [{'value': value, 'now': hour == peak_hour,
                    'title': f'{int(hour)}:00  {count(value)} tok  '
-                            f'{self.money(activity["hourly"][hour][1], 2)}'}
+                   f'{self.money(activity["hourly"][hour][1], 2)}'}
                   for hour, value in enumerate(values)]
         return self.draw_chart(p, x, y, area, [('Hourly · last 30 days', 'dim', False)],
                                [('peak ', 'dim', False), (f'{int(peak_hour)}:00', 'text', True)],
@@ -1885,7 +1891,7 @@ class UsageBox(ScrollArea):
                     week['tokens'] / float(peak), 'accent' if current else 'soft')
             p.zone(x, y, area, LINE[NOTE], f'week:{index}',
                    tip=f'{"This week" if current else f"{len(weeks) - 1 - index} weeks ago"}  '
-                       f'{count(week["tokens"])} tok  {self.money(week["cost"])}')
+                   f'{count(week["tokens"])} tok  {self.money(week["cost"])}')
             y += LINE[NOTE]
         return self.draw_caption_row(p, '4-week total', count(sum(week['tokens'] for week in weeks))
                                      + ' tok', x, y, area)
@@ -1947,7 +1953,7 @@ class UsageBox(ScrollArea):
             tag = 0
             if model.get('provider'):
                 tag = 4 + 11 + p.spaced_width(AGENT_NAMES.get(model['provider'], model['provider']),
-                                             SMALL, True, 0.4)
+                                              SMALL, True, 0.4)
             name_width = p.text_on(model['model'], x, base, BODY,
                                    limit=right - 8 - x - tag)
             if model.get('provider'):
@@ -1958,8 +1964,8 @@ class UsageBox(ScrollArea):
             y += BAR_HEIGHT
             p.zone(x, row_top, inner, y - row_top, f'model:{index}',
                    tip=f'{model["model"]}  {self.money(model["cost"])}  '
-                       f'{js_round(model["cost"] / total * 100)}% of cost  '
-                       f'{count(model["tokens"])} tok')
+                   f'{js_round(model["cost"] / total * 100)}% of cost  '
+                   f'{count(model["tokens"])} tok')
         return y + PAD
 
     def set_options(self, **options):
@@ -2087,7 +2093,8 @@ class UsageBox(ScrollArea):
         def run():
             requests, cost = 0, 0.0
             try:
-                rows = self.index.query('SELECT file, COUNT(*), SUM(cost) FROM entries GROUP BY file')
+                rows = self.index.query(
+                    'SELECT file, COUNT(*), SUM(cost) FROM entries GROUP BY file')
                 for path, number, total in rows:
                     if not os.path.exists(path):
                         requests += number
