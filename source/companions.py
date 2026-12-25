@@ -46,6 +46,8 @@ class QuotaWidget(wx.Frame):
         self.Bind(wx.EVT_LEFT_UP, self.on_up)
         self.Bind(wx.EVT_RIGHT_UP, self.on_menu)
         self.Bind(wx.EVT_MOUSE_CAPTURE_LOST, lambda event: setattr(self, 'drag', None))
+        # Alt+F4 would destroy the window behind the frame's back
+        self.Bind(wx.EVT_CLOSE, lambda event: self.frame.hide_widget())
         self.fit()
         if rect and len(rect) == 2:
             self.SetPosition(wx.Point(*rect))
