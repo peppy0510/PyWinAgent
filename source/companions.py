@@ -53,7 +53,8 @@ class QuotaWidget(wx.Frame):
             self.SetPosition(wx.Point(*rect))
         else:
             area = wx.Display(0).GetClientArea()
-            self.SetPosition(wx.Point(area.right - self.WIDTH - 24, area.bottom - self.GetSize()[1] - 24))
+            self.SetPosition(wx.Point(area.right - self.WIDTH - 24,
+                             area.bottom - self.GetSize()[1] - 24))
 
     def fit(self):
         rows = max(1, len(self.limits))
