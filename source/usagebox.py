@@ -1055,7 +1055,9 @@ class UsageBox(ScrollArea):
             totals = data['all'] if all_time else data['today']
             values = (self.money(totals['cost']), f'{js_round(totals["ratio"] * 100)}%')
             saved = ' saved total' if all_time else ' saved today'
-            notes = (f'{count(totals["calls"])} calls  /  {int(totals["sessions"])} sessions',
+            calls, sessions = int(totals['calls'] or 0), int(totals['sessions'])
+            notes = (f'{count(calls)} call{"" if calls == 1 else "s"}  /  '
+                     f'{sessions} session{"" if sessions == 1 else "s"}',
                      f'+ {self.money(totals["saved"])}{saved}')
         else:
             values, notes = ('—', '—'), ('', '')
@@ -1444,7 +1446,9 @@ class UsageBox(ScrollArea):
                              (f' this week · {signed(total_net)} all time', 'dim', False)],
                             points, axis=[short_day(day) for day in week], slotted=True)
         y += 6
-        p.text(f'{int(data["repos"])} repos', width / 2.0, y, NOTE, 'dim', align='center')
+        repos = int(data['repos'])
+        p.text(f'{repos} repo{"" if repos == 1 else "s"}', width / 2.0, y, NOTE, 'dim',
+               align='center')
         return y + LINE[NOTE] + PAD
 
     def draw_kpis(self, p, kpis, x, y, area):
@@ -1558,7 +1562,8 @@ class UsageBox(ScrollArea):
                      'zone': f'{name}:{point["key"]}',
                      'action': lambda key=point['key']: self.pick(key),
                      'title': f'{bucket_label(point["key"], grain)}  {fmt(point[metric], 2)}  '
-                     f'{int(point["calls"])} requests  {signed(point["net"])} net lines'}
+                     f'{int(point["calls"])} request{"" if point["calls"] == 1 else "s"}  '
+                     f'{signed(point["net"])} net lines'}
                     for point in points]
         y = self.draw_chart(p, x, y, area,
                             [(f'{"Cost" if metric == "cost" else "Tokens"} · peak {fmt(peak)}',
@@ -1623,7 +1628,8 @@ class UsageBox(ScrollArea):
         y += 1 + PAD
         grain = self.view['grain']
         y = self.draw_heading(p, ('Week ' if grain == 'week' else '') + bucket_label(bucket['key'], grain),
-                              f'{self.money(bucket["cost"], 2)} · {int(bucket["calls"])} requests',
+                              f'{self.money(bucket["cost"], 2)} · {int(bucket["calls"])} '
+                              f'request{"" if bucket["calls"] == 1 else "s"}',
                               x, y, width, first=True)
         y = self.draw_heading(p, 'Token panorama', 'input + output · cache', x, y, width)
         y = self.draw_meters(p, token_rows, max(row[1] for row in token_rows),
@@ -1730,7 +1736,8 @@ class UsageBox(ScrollArea):
         meta = [item.get('model'), item.get('source'),
                 count(item['tokens']) + ' tok' if item.get('tokens') else None,
                 self.money(item['cost'], 2) if item.get('cost') else None,
-                f'{int(item["calls"])} {"steps" if item["provider"] == "antigravity" else "calls"}']
+                f'{int(item["calls"])} {"step" if item["provider"] == "antigravity" else "call"}'
+                f'{"" if item["calls"] == 1 else "s"}']
         items = [(p.width(text, NOTE), lambda left, top, text=text: p.text(text, left, top, NOTE, 'dim'))
                  for text in meta if text]
         y = flow(items, x, y + 3, width, 10, 2, LINE[NOTE], center=False)
@@ -1881,17 +1888,17 @@ class UsageBox(ScrollArea):
         weeks = activity['weeks']
         peak = max(week['tokens'] for week in weeks) or 1
         for index, week in enumerate(weeks):
-            current = index == len(weeks) - 1
+            past = len(weeks) - 1 - index
+            current = not past
+            when = 'This week' if current else f'{past} week{"" if past == 1 else "s"} ago'
             y += 6
-            p.text('current' if current else f'{len(weeks) - 1 - index}w ago', x, y, NOTE,
-                   'dim', limit=70)
+            p.text('current' if current else f'{past}w ago', x, y, NOTE, 'dim', limit=70)
             p.text(f'{count(week["tokens"])} · {self.money(week["cost"])}', x + area, y,
                    NOTE, align='right', limit=90)
             p.track(x + 78, y + (LINE[NOTE] - BAR_HEIGHT) // 2, max(0, area - 78 - 98),
                     week['tokens'] / float(peak), 'accent' if current else 'soft')
             p.zone(x, y, area, LINE[NOTE], f'week:{index}',
-                   tip=f'{"This week" if current else f"{len(weeks) - 1 - index} weeks ago"}  '
-                   f'{count(week["tokens"])} tok  {self.money(week["cost"])}')
+                   tip=f'{when}  {count(week["tokens"])} tok  {self.money(week["cost"])}')
             y += LINE[NOTE]
         return self.draw_caption_row(p, '4-week total', count(sum(week['tokens'] for week in weeks))
                                      + ' tok', x, y, area)
