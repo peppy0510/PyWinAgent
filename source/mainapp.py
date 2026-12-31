@@ -14,6 +14,8 @@ import time
 import wx
 import wx.adv
 
+import rootcerts  # noqa # https on a Windows just installed
+
 from companions import QuotaWidget
 from companions import is_windows_dark
 from settingsbox import SettingsBox
