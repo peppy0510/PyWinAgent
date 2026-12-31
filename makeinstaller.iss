@@ -29,4 +29,6 @@ Name: "{group}\PyWinAgent"; Filename: "{app}\PyWinAgent.exe"
 Name: "{commondesktop}\PyWinAgent"; Filename: "{app}\PyWinAgent.exe"
 
 [Run]
-Filename: "{app}\PyWinAgent.exe"; Description: "Launch PyWinAgent"; Flags: nowait postinstall skipifsilent
+; Explorer starts it with a clean environment. After an in-app update Setup has the one of the
+; old copy, and a onefile exe would look for that copy's files. makebuild.py renames {win}\name.exe
+Filename: "{%WINDIR}\explorer.exe"; Parameters: """{app}\PyWinAgent.exe"""; Description: "Launch PyWinAgent"; Flags: nowait postinstall skipifsilent
